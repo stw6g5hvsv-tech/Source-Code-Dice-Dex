@@ -1,0 +1,388 @@
+import React, { useMemo, useState } from "react";
+
+// Vampire: The Masquerade (V20) Dice Roller — single-file React app
+// Rules implemented (V20 core):
+// - d10 dice pool; each die >= difficulty is 1 success.
+// - 1s cancel one success each.
+// - Specialty option: 10s count as two successes (still cancellable by 1s).
+// - Willpower option: adds +1 automatic success to the final tally.
+// - Botch: zero (or fewer) net successes AND at least one 1 on the roll.
+// Optional/house rules (toggles off by default):
+// - Exploding 10s (not standard V20) — for STs who enable it.
+// - Reroll Failures (house rule) — rerolls dice that did not meet difficulty.
+
+// ---------- Utilities ----------
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+
+function rollDie() {
+  return Math.floor(Math.random() * 10) + 1; // 1-10
+}
+
+function evaluatePool({
+  diceResults,
+  difficulty,
+  specialtyDoubleTens,
+  willpowerAutoSuccess,
+}) {
+  let successes = 0;
+  let ones = 0;
+  let tens = 0;
+
+  for (const r of diceResults) {
+    if (r === 1) ones += 1;
+    if (r >= difficulty) successes += 1;
+    if (specialtyDoubleTens && r === 10) {
+      successes += 1; // +1 extra for 10s when relevant specialty applies
+      tens += 1;
+    }
+  }
+
+  const net = successes - ones + (willpowerAutoSuccess ? 1 : 0);
+  const isBotch = (successes - ones) <= 0 && ones > 0 && !willpowerAutoSuccess;
+
+  return {
+    successes,
+    ones,
+    tens,
+    net,
+    isBotch,
+  };
+}
+
+function explodeTens(diceResults, difficulty, specialtyDoubleTens) {
+  // House rule: keep exploding while 10s appear
+  const all = [...diceResults];
+  let index = 0;
+  while (index < all.length) {
+    if (all[index] === 10) {
+      const extra = rollDie();
+      all.push(extra);
+      // If extra is 10, it may explode again in subsequent iterations
+    }
+    index += 1;
+  }
+  // Re-evaluation is handled by caller
+  return all;
+}
+
+// ---------- Components ----------
+function Stat({ label, value, subtle }) {
+  return (
+    <div className="flex flex-col items-center px-3 py-2">
+      <div className={`text-sm ${subtle ? "text-gray-400" : "text-gray-500"}`}>{label}</div>
+      <div className="text-2xl font-semibold tabular-nums">{value}</div>
+    </div>
+  );
+}
+
+function Pill({ children }) {
+  return (
+    <span className="px-2 py-0.5 rounded-full text-xs border border-gray-300 bg-white/60 backdrop-blur-sm">
+      {children}
+    </span>
+  );
+}
+
+function Toggle({ checked, onChange, label, helper }) {
+  return (
+    <label className="flex items-start gap-3 cursor-pointer select-none">
+      <input
+        type="checkbox"
+        className="peer mt-1 h-4 w-4 accent-gray-800"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <div>
+        <div className="font-medium leading-5">{label}</div>
+        {helper && <div className="text-xs text-gray-500 -mt-0.5">{helper}</div>}
+      </div>
+    </label>
+  );
+}
+
+function Slider({ label, value, min, max, step = 1, onChange }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-gray-600">{label}</span>
+        <span className="text-sm font-medium tabular-nums">{value}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full"
+      />
+    </div>
+  );
+}
+
+function Button({ children, onClick, variant = "default", disabled, title }) {
+  const base =
+    "px-4 py-2 rounded-2xl text-sm font-medium transition shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
+  const styles = {
+    default:
+      "bg-gray-900 text-white hover:bg-gray-800 focus:ring-gray-900 focus:ring-offset-gray-100",
+    ghost:
+      "bg-white text-gray-800 border border-gray-300 hover:bg-gray-50 focus:ring-gray-400",
+    danger:
+      "bg-red-700 text-white hover:bg-red-600 focus:ring-red-700 focus:ring-offset-gray-100",
+  };
+  return (
+    <button title={title} className={`${base} ${styles[variant]}`} onClick={onClick} disabled={disabled}>
+      {children}
+    </button>
+  );
+}
+
+function Die({ value, difficulty }) {
+  const isSuccess = value >= difficulty;
+  const isOne = value === 1;
+  const cls = isOne
+    ? "border-red-300 bg-red-50"
+    : isSuccess
+    ? "border-emerald-300 bg-emerald-50"
+    : "border-gray-200 bg-white";
+  return (
+    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center text-lg font-semibold tabular-nums ${cls}`}>
+      {value}
+    </div>
+  );
+}
+
+function ResultsCard({
+  rollIndex,
+  diceResults,
+  summary,
+  difficulty,
+}) {
+  const outcome = summary.isBotch
+    ? "Botch"
+    : summary.net <= 0
+    ? "Fail"
+    : `${summary.net} Success${summary.net === 1 ? "" : "es"}`;
+
+  return (
+    <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-sm text-gray-500">Roll #{rollIndex}</div>
+        <div className="text-sm">
+          <Pill>Difficulty {difficulty}</Pill>
+        </div>
+      </div>
+      <div className="grid grid-cols-10 gap-2 mb-3">
+        {diceResults.map((d, i) => (
+          <Die key={i} value={d} difficulty={difficulty} />
+        ))}
+      </div>
+
+      <div className="flex items-center gap-4">
+        <Stat label="Raw Successes" value={summary.successes} />
+        <Stat label="Ones (1)" value={summary.ones} />
+        <Stat label="Net (after 1s & WP)" value={summary.net} />
+        <Stat label="Outcome" value={outcome} />
+      </div>
+    </div>
+  );
+}
+
+export default function V20DiceRoller() {
+  const [pool, setPool] = useState(6);
+  const [difficulty, setDifficulty] = useState(6);
+  const [specialtyDoubleTens, setSpecialtyDoubleTens] = useState(false);
+  const [willpower, setWillpower] = useState(false);
+  const [explodingTens, setExplodingTens] = useState(false); // house rule, off by default
+
+  const [history, setHistory] = useState([]); // each item: { diceResults: number[], summary }
+
+  const poolValid = clamp(pool, 1, 60);
+
+  const last = history[0] || null;
+
+  const doRoll = () => {
+    const dice = Array.from({ length: poolValid }, rollDie);
+    const rolled = explodingTens ? explodeTens(dice, difficulty, specialtyDoubleTens) : dice;
+    const summary = evaluatePool({
+      diceResults: rolled,
+      difficulty,
+      specialtyDoubleTens,
+      willpowerAutoSuccess: willpower,
+    });
+    setHistory((h) => [
+      { diceResults: rolled, summary, difficulty },
+      ...h,
+    ]);
+  };
+
+  const doRerollFailures = () => {
+    if (!last) return;
+    const failures = last.diceResults.map((d) => (d >= difficulty ? d : rollDie()));
+    const rerolled = explodingTens ? explodeTens(failures, difficulty, specialtyDoubleTens) : failures;
+    const summary = evaluatePool({
+      diceResults: rerolled,
+      difficulty,
+      specialtyDoubleTens,
+      willpowerAutoSuccess: willpower,
+    });
+    setHistory((h) => [
+      { diceResults: rerolled, summary, difficulty },
+      ...h,
+    ]);
+  };
+
+  const resetHistory = () => setHistory([]);
+
+  // Keyboard: Enter rolls, Shift+Enter rerolls failures
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        doRoll();
+      } else if (e.key === "Enter" && e.shiftKey) {
+        e.preventDefault();
+        doRerollFailures();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [poolValid, difficulty, specialtyDoubleTens, willpower, explodingTens, history]);
+
+  const successRateHint = useMemo(() => {
+    // Quick expected single-die success probability (no 1-cancel accounting here — this is just a rough cue)
+    const p = clamp((11 - difficulty) / 10, 0, 1);
+    return Math.round(p * 100);
+  }, [difficulty]);
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-gray-50 via-red-50/10 to-gray-100 text-gray-900">
+      <div className="max-w-5xl mx-auto p-6">
+        {/* Header */}
+        <header className="flex items-start justify-between gap-4 mb-6">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">Vampire: The Masquerade (V20) — Dice Roller</h1>
+            <p className="text-sm text-gray-600 mt-1">
+              V20 rules: d10 pool, successes are 
+              <span className="font-medium"> ≥ difficulty</span>, 1s cancel, botch on zero (or fewer) with at least one 1.
+            </p>
+          </div>
+          <div className="hidden sm:flex items-center gap-3">
+            <Pill>Press <span className="font-mono">Enter</span> to Roll</Pill>
+            <Pill><span className="font-mono">Shift</span> + <span className="font-mono">Enter</span> to Reroll Failures</Pill>
+          </div>
+        </header>
+
+        {/* Controls */}
+        <section className="grid md:grid-cols-2 gap-6 mb-6">
+          <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+            <div className="grid gap-4">
+              <Slider
+                label="Dice Pool"
+                value={poolValid}
+                min={1}
+                max={60}
+                onChange={(v) => setPool(v)}
+              />
+              <Slider
+                label="Difficulty (2–10)"
+                value={difficulty}
+                min={2}
+                max={10}
+                onChange={(v) => setDifficulty(v)}
+              />
+
+              <div className="grid grid-cols-1 gap-3 pt-1">
+                <Toggle
+                  checked={specialtyDoubleTens}
+                  onChange={setSpecialtyDoubleTens}
+                  label="Relevant Specialty (10s count as two successes)"
+                  helper="Core V20 rule when the roll's specialty applies."
+                />
+                <Toggle
+                  checked={willpower}
+                  onChange={setWillpower}
+                  label="Spend Willpower (adds +1 automatic success)"
+                  helper="Apply only if you're spending a Willpower point on this action."
+                />
+                <Toggle
+                  checked={explodingTens}
+                  onChange={setExplodingTens}
+                  label="Exploding 10s (house rule)"
+                  helper="Not standard in V20 — toggled only if your ST allows it."
+                />
+              </div>
+
+              <div className="text-xs text-gray-500 mt-1">
+                Per-die chance to meet difficulty (ignores 1-cancel rule): {successRateHint}%
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <Button onClick={doRoll} title="Roll (Enter)">Roll</Button>
+                <Button onClick={doRerollFailures} variant="ghost" title="Reroll Failures (Shift+Enter)" disabled={!last}>
+                  Reroll Failures (house)
+                </Button>
+                <Button onClick={resetHistory} variant="danger" title="Clear history" disabled={history.length === 0}>
+                  Reset
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick help */}
+          <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+            <h2 className="text-lg font-semibold mb-2">Quick Reference</h2>
+            <ul className="list-disc pl-5 space-y-1 text-sm text-gray-700">
+              <li>
+                <span className="font-medium">Success:</span> Each die ≥ difficulty counts as 1 success.
+              </li>
+              <li>
+                <span className="font-medium">Ones:</span> Each 1 cancels one success.
+              </li>
+              <li>
+                <span className="font-medium">Specialty:</span> If applicable, 10s count as 2 successes (still cancellable).
+              </li>
+              <li>
+                <span className="font-medium">Willpower:</span> Adds +1 automatic success for the action.
+              </li>
+              <li>
+                <span className="font-medium">Botch:</span> No net successes and at least one 1 (Willpower prevents a botch here).
+              </li>
+              <li>
+                <span className="font-medium">Exploding 10s:</span> Optional house rule (off by default).
+              </li>
+            </ul>
+            <div className="mt-3 text-xs text-gray-500">
+              Tip: Press <span className="font-mono">Enter</span> to Roll. Press <span className="font-mono">Shift+Enter</span> to Reroll Failures.
+            </div>
+          </div>
+        </section>
+
+        {/* Results */}
+        <section className="grid gap-4">
+          {history.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-8 text-center text-gray-500">
+              No rolls yet. Choose your pool & difficulty, then press <span className="font-mono">Enter</span>.
+            </div>
+          ) : (
+            history.map((h, i) => (
+              <ResultsCard
+                key={i}
+                rollIndex={history.length - i}
+                diceResults={h.diceResults}
+                summary={h.summary}
+                difficulty={h.difficulty}
+              />
+            ))
+          )}
+        </section>
+
+        {/* Footer */}
+        <footer className="text-xs text-gray-500 mt-8 text-center">
+          Built for V20. For Chronicles/nWoD, adjust rules (exploding 10s by default, no 1-cancel).
+        </footer>
+      </div>
+    </div>
+  );
+}
